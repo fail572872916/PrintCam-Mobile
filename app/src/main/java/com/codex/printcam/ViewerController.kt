@@ -3,6 +3,7 @@ package com.codex.printcam
 import android.content.Context
 import android.graphics.Bitmap
 import android.view.Surface
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +114,11 @@ class ViewerController(
             busy = true
             message = "正在唤醒摄像头"
             try {
+                if (PrintCamApi(selected).json("/api/status").optBoolean("cameraEnabled", true).not()) {
+                    message = "摄像头已关闭，请先打开摄像头开关"
+                    refreshStatus(PrintCamApi(selected))
+                    return@launch
+                }
                 val json = PrintCamApi(selected).json("/api/settings",
                     mapOf("eco" to "false"))
                 status = parseStatus(json)
@@ -127,6 +133,7 @@ class ViewerController(
     }
 
     private fun startStream() {
+        if (status?.cameraEnabled == false) return
         val selected = endpoint ?: run {
             message = "请先连接摄像头，再开启实时视频"
             return
@@ -218,7 +225,9 @@ class ViewerController(
     }
 
     fun connect(selected: CameraEndpoint) {
+        Log.i("PrintCamViewer", "Connecting to camera")
         endpoint = selected
+        status = null
         preferences.edit().putString("last_connected", selected.connectionUrl).apply()
         online = false
         message = "正在连接 ${selected.name}"
@@ -251,6 +260,20 @@ class ViewerController(
                 recordings.replaceWith(recordingItems)
             } catch (error: Exception) {
                 message = error.message ?: "刷新媒体失败"
+            }
+        }
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        Log.i("PrintCamViewer", "Requesting remote camera setting; enabled=$enabled")
+        command("/api/settings", mapOf("cameraEnabled" to enabled.toString())) { json ->
+            status = parseStatus(json)
+            if (enabled) {
+                message = "摄像头正在开启"
+                if (liveEnabled) scope.launch { delay(1_200); startStream() }
+            } else {
+                stopStream()
+                message = "摄像头已关闭，服务保持在线"
             }
         }
     }
@@ -360,10 +383,17 @@ class ViewerController(
     private suspend fun refreshStatus(api: PrintCamApi) {
         try {
             val json = api.json("/api/status")
+            val wasDisabled = status?.cameraEnabled == false
             status = parseStatus(json)
             online = true
+            if (status?.cameraEnabled == false && (streamJob != null || frame != null)) {
+                stopStream()
+                message = "摄像头已关闭，服务保持在线"
+            }
+            if (wasDisabled && status?.cameraEnabled == true && liveEnabled && streamJob == null) startStream()
             if (message.startsWith("正在连接")) message = "连接正常"
         } catch (error: Exception) {
+            if (online) Log.w("PrintCamViewer", "Camera status unavailable")
             online = false
             message = error.message ?: "摄像头离线"
         }
@@ -377,6 +407,8 @@ class ViewerController(
         recording = json.optBoolean("recording", false),
         recordingAvailable = json.optBoolean("recordingAvailable", false),
         ecoMode = json.optBoolean("ecoMode", false),
+        cameraEnabled = json.optBoolean("cameraEnabled", true),
+        cameraControlAvailable = json.has("cameraEnabled") && !json.isNull("cameraEnabled"),
         autoLight = json.optBoolean("autoLight", true),
         ecoCaptureInProgress = json.optBoolean("ecoCaptureInProgress", false),
         h264Available = json.optBoolean("h264Available", false),
@@ -387,6 +419,10 @@ class ViewerController(
         publicLowDataMode = json.optBoolean("publicLowDataMode", false),
         h264Viewers = json.optInt("h264Viewers", 0),
         h264DroppedPackets = json.optLong("h264DroppedPackets", 0L),
+        batteryPercent = if (json.isNull("batteryPercent")) null else json.optInt("batteryPercent").takeIf { it in 0..100 },
+        batteryTemperatureC = if (json.isNull("batteryTemperatureC")) null else json.optDouble("batteryTemperatureC").takeIf { it.isFinite() },
+        batteryCharging = if (json.isNull("batteryCharging")) null else json.optBoolean("batteryCharging"),
+        batteryFull = if (json.isNull("batteryFull")) null else json.optBoolean("batteryFull"),
         lastError = json.optString("lastError", "")
     )
 

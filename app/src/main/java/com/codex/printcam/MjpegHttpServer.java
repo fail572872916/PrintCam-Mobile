@@ -1,6 +1,7 @@
 package com.codex.printcam;
 
 import android.content.Context;
+import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -17,6 +18,7 @@ import java.util.Map;
 import fi.iki.elonen.NanoHTTPD;
 
 final class MjpegHttpServer extends NanoHTTPD {
+    private static final String LOG_TAG = "PrintCamServer";
     interface Control {
         String statusJson();
         String updateSettings(Map<String, String> parameters);
@@ -35,19 +37,23 @@ final class MjpegHttpServer extends NanoHTTPD {
     }
 
     private final FrameStore frameStore;
+    private final Context context;
     private final H264StreamStore h264Store;
     private final String accessToken;
     private final String indexHtml;
+    private final String watchHtml;
     private final Control control;
 
     MjpegHttpServer(Context context, int port, FrameStore frameStore, H264StreamStore h264Store,
                     String accessToken, Control control) throws IOException {
         super(port);
+        this.context = context.getApplicationContext();
         this.frameStore = frameStore;
         this.h264Store = h264Store;
         this.accessToken = accessToken;
         this.control = control;
         this.indexHtml = readAsset(context, "monitor.html");
+        this.watchHtml = readAsset(context, "watch.html");
     }
 
     @Override
@@ -56,7 +62,18 @@ final class MjpegHttpServer extends NanoHTTPD {
         if ("/health".equals(uri)) {
             return json("{\"ok\":true}");
         }
+        String fetchSite = session.getHeaders().get("sec-fetch-site");
+        String origin = session.getHeaders().get("origin");
+        String host = session.getHeaders().get("host");
+        boolean pageNavigation = ("/".equals(uri) || "/watch".equals(uri))
+                && Method.GET.equals(session.getMethod())
+                && "navigate".equalsIgnoreCase(session.getHeaders().get("sec-fetch-mode"));
+        if ((fetchSite != null && !fetchSite.equalsIgnoreCase("same-origin") && !fetchSite.equalsIgnoreCase("none") && !pageNavigation)
+                || (origin != null && !("http://" + host).equalsIgnoreCase(origin))) {
+            return response(Response.Status.FORBIDDEN, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"不允许跨站访问\"}");
+        }
         if (!authorized(session)) {
+            Log.w(LOG_TAG, "Access denied: LAN check or token validation failed");
             return response(Response.Status.UNAUTHORIZED, "application/json; charset=utf-8",
                     "{\"ok\":false,\"error\":\"令牌错误\"}");
         }
@@ -65,7 +82,14 @@ final class MjpegHttpServer extends NanoHTTPD {
             if ("/".equals(uri)) {
                 return response(Response.Status.OK, "text/html; charset=utf-8", indexHtml);
             }
+            if ("/watch".equals(uri)) {
+                Response page = response(Response.Status.OK, "text/html; charset=utf-8", watchHtml);
+                page.addHeader("Cache-Control", "no-store");
+                page.addHeader("X-Frame-Options", "DENY");
+                return page;
+            }
             if ("/stream".equals(uri)) {
+                Log.i(LOG_TAG, "MJPEG viewer connected");
                 Response stream = newChunkedResponse(Response.Status.OK,
                         "multipart/x-mixed-replace; boundary=frame",
                         new MjpegInputStream(frameStore));
@@ -74,6 +98,7 @@ final class MjpegHttpServer extends NanoHTTPD {
                 return stream;
             }
             if ("/stream.h264".equals(uri)) {
+                Log.i(LOG_TAG, "H264 viewer connected");
                 control.requestH264KeyFrame();
                 Response stream = newChunkedResponse(Response.Status.OK,
                         "application/vnd.printcam.h264", new H264InputStream(h264Store));
@@ -89,7 +114,13 @@ final class MjpegHttpServer extends NanoHTTPD {
                 image.addHeader("Cache-Control", "no-store");
                 return image;
             }
-            if ("/api/status".equals(uri)) return json(control.statusJson());
+            if ("/api/status".equals(uri)) {
+                JSONObject status = new JSONObject(control.statusJson());
+                status.put("jpegFrameAgeMs", frameStore.latestAgeMs());
+                Response result = json(status.toString());
+                result.addHeader("Cache-Control", "no-store");
+                return result;
+            }
             if ("/api/settings".equals(uri)) return json(control.updateSettings(session.getParms()));
             if ("/api/capture".equals(uri)) return json(control.captureNow());
             if ("/api/focus".equals(uri)) return json(control.refocus());
@@ -123,7 +154,9 @@ final class MjpegHttpServer extends NanoHTTPD {
         String token = session.getParms().get("token");
         if (accessToken.equals(token)) return true;
         String authorization = session.getHeaders().get("authorization");
-        return authorization != null && authorization.equals("Bearer " + accessToken);
+        if (authorization != null && authorization.equals("Bearer " + accessToken)) return true;
+        String host = session.getHeaders().get("host");
+        return host != null && NetworkUtils.isDirectWifiLan(context, session.getRemoteIpAddress(), host);
     }
 
     private Response serveFile(File file, String mime, boolean attachment) throws IOException {

@@ -9,6 +9,7 @@ import android.app.AlarmManager;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
@@ -19,6 +20,7 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.BatteryManager;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
@@ -27,6 +29,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Size;
 import android.util.Range;
+import android.util.Log;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
@@ -83,6 +86,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class CameraStreamService extends LifecycleService implements MjpegHttpServer.Control, SensorEventListener {
+    private static final String LOG_TAG = "PrintCamService";
     public static final int PORT = 8080;
     private static final String CHANNEL_ID = "printcam_camera";
     private static final int NOTIFICATION_ID = 2108;
@@ -133,6 +137,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
         RUNNING = true;
         LAST_ERROR = "";
         settings = new StreamSettings(this);
+        Log.i(LOG_TAG, "Camera service starting; camera enabled=" + settings.isCameraEnabled());
         startForegroundSafely();
         acquireLocks();
         sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
@@ -190,6 +195,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
         try {
             server = new MjpegHttpServer(this, PORT, frameStore, h264Store, getToken(this), this);
             server.start(5000, false);
+            Log.i(LOG_TAG, "HTTP server started");
         } catch (Exception error) {
             setError("HTTP服务启动失败：" + error.getMessage());
         }
@@ -208,7 +214,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private void bindCamera(boolean includeRecorder) {
-        if (cameraProvider == null) return;
+        if (cameraProvider == null || !settings.isCameraEnabled()) return;
         cameraProvider.unbindAll();
         stopH264Encoder();
         h264Preview = null;
@@ -235,7 +241,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
                 long previous = lastAnalyzedNanos.get();
                 if (now - previous < interval || !lastAnalyzedNanos.compareAndSet(previous, now)) return;
                 byte[] jpeg = JpegConverter.toJpeg(image, settings.getJpegQuality());
-                if (jpeg != null) frameStore.publish(jpeg);
+                if (jpeg != null && settings.isCameraEnabled()) frameStore.publish(jpeg);
             } catch (Exception error) {
                 setError("图像转换失败：" + error.getMessage());
             } finally {
@@ -307,9 +313,10 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private void applyCameraMode() {
+        Log.i(LOG_TAG, "Applying camera mode; enabled=" + settings.isCameraEnabled() + ", eco=" + settings.isEcoMode());
         cameraModeGeneration.incrementAndGet();
         if (cameraProvider == null) return;
-        if (settings.isEcoMode()) {
+        if (!settings.isCameraEnabled() || settings.isEcoMode()) {
             setHighPerformanceWifi(false);
             cameraProvider.unbindAll();
             stopH264Encoder();
@@ -319,7 +326,8 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
             videoCapture = null;
             recordingAvailable = false;
             settings.update(null, null, null, false, null, null);
-            requestEcoCapture();
+            frameStore.clear();
+            if (settings.isCameraEnabled()) requestEcoCapture();
         } else {
             setHighPerformanceWifi(true);
             bindCamera(true);
@@ -340,6 +348,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private void timelapseTick() {
+        if (!settings.isCameraEnabled()) return;
         long now = System.currentTimeMillis();
         if (now - lastTimelinePruneAt >= 60_000L) {
             pruneOldTimelineFiles();
@@ -357,7 +366,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private void longRunWatchdogTick() {
-        if (!LongRunSettings.isEnabled(this) || settings == null || settings.isEcoMode()) return;
+        if (!LongRunSettings.isEnabled(this) || settings == null || !settings.isCameraEnabled() || settings.isEcoMode()) return;
         if (h264Encoder == null || cameraProvider == null) return;
         long now = System.currentTimeMillis();
         long lastPacket = h264Store.lastPacketAt();
@@ -393,7 +402,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private void requestLivePhotoCapture() {
-        if (settings.isEcoMode() || !photoCaptureInProgress.compareAndSet(false, true)) return;
+        if (!settings.isCameraEnabled() || settings.isEcoMode() || !photoCaptureInProgress.compareAndSet(false, true)) return;
         boolean temporaryTorch = settings.isAutoLight() && !settings.isTorchEnabled()
                 && shouldUseSupplementalLight() && camera != null
                 && camera.getCameraInfo().hasFlashUnit();
@@ -414,7 +423,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private void requestEcoCapture() {
-        if (!settings.isEcoMode() || cameraProvider == null
+        if (!settings.isCameraEnabled() || !settings.isEcoMode() || cameraProvider == null
                 || recording || recordingStarting
                 || !ecoCaptureInProgress.compareAndSet(false, true)) return;
         final int generation = cameraModeGeneration.get();
@@ -422,7 +431,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private void startEcoCapture(int generation) {
-        if (!settings.isEcoMode() || generation != cameraModeGeneration.get()) {
+        if (!settings.isCameraEnabled() || !settings.isEcoMode() || generation != cameraModeGeneration.get()) {
             ecoCaptureInProgress.set(false);
             return;
         }
@@ -442,6 +451,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
             capture.takePicture(output, cameraExecutor, new ImageCapture.OnImageSavedCallback() {
                 @Override public void onImageSaved(@NonNull ImageCapture.OutputFileResults results) {
                     try {
+                        if (!settings.isCameraEnabled() || generation != cameraModeGeneration.get()) return;
                         byte[] bytes = readFile(file);
                         frameStore.publish(bytes);
                         lastTimelapseAt = System.currentTimeMillis();
@@ -516,6 +526,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
             json.put("recording", recording);
             json.put("recordingAvailable", recordingAvailable);
             json.put("ecoMode", settings.isEcoMode());
+            json.put("cameraEnabled", settings.isCameraEnabled());
             json.put("autoLight", settings.isAutoLight());
             json.put("ambientLux", Float.isNaN(ambientLux) ? JSONObject.NULL : ambientLux);
             json.put("ecoCaptureInProgress", ecoCaptureInProgress.get());
@@ -528,6 +539,15 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
             json.put("h264Viewers", h264Store.activeSessions());
             json.put("h264DroppedPackets", h264Store.droppedPackets());
             json.put("lastError", LAST_ERROR);
+            Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int level = battery == null ? -1 : battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = battery == null ? -1 : battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            int temperature = battery == null ? Integer.MIN_VALUE : battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+            int batteryStatus = battery == null ? BatteryManager.BATTERY_STATUS_UNKNOWN : battery.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+            json.put("batteryPercent", level >= 0 && scale > 0 && level <= scale ? Math.round(level * 100.0 / scale) : JSONObject.NULL);
+            json.put("batteryTemperatureC", temperature == Integer.MIN_VALUE ? JSONObject.NULL : temperature / 10.0);
+            json.put("batteryCharging", batteryStatus == BatteryManager.BATTERY_STATUS_UNKNOWN ? JSONObject.NULL : batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING);
+            json.put("batteryFull", batteryStatus == BatteryManager.BATTERY_STATUS_UNKNOWN ? JSONObject.NULL : batteryStatus == BatteryManager.BATTERY_STATUS_FULL);
             JSONArray addresses = new JSONArray();
             for (NetworkUtils.Address address : NetworkUtils.ipv4Addresses()) {
                 JSONObject item = new JSONObject();
@@ -543,13 +563,14 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     @Override
-    public String updateSettings(Map<String, String> parameters) {
+    public synchronized String updateSettings(Map<String, String> parameters) {
         try {
             Integer fps = integer(parameters.get("fps"));
             Integer quality = integer(parameters.get("quality"));
             Integer timelapse = integer(parameters.get("timelapse"));
             Boolean torch = bool(parameters.get("torch"));
             Boolean eco = bool(parameters.get("eco"));
+            Boolean cameraEnabled = bool(parameters.get("cameraEnabled"));
             Boolean autoLight = bool(parameters.get("autoLight"));
             Integer videoHeight = integer(parameters.get("videoHeight"));
             Integer videoFps = integer(parameters.get("videoFps"));
@@ -558,16 +579,26 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
             if (Boolean.TRUE.equals(eco) && (recording || recordingStarting)) {
                 return failure("请先停止录像，再开启省电模式");
             }
-            boolean modeChanged = eco != null && eco != settings.isEcoMode();
+            if (Boolean.FALSE.equals(cameraEnabled) && (recording || recordingStarting)) {
+                Log.w(LOG_TAG, "Camera disable rejected while recording");
+                return failure("请先停止录像，再关闭摄像头");
+            }
+            boolean modeChanged = (eco != null && eco != settings.isEcoMode())
+                    || (cameraEnabled != null && cameraEnabled != settings.isCameraEnabled());
             boolean videoChanged = videoHeight != null || videoFps != null
                     || videoBitrate != null || publicLowData != null;
             if (videoChanged && (recording || recordingStarting)) {
                 return failure("请先停止录像，再修改H.264分辨率、帧率或码率");
             }
             settings.update(fps, quality, timelapse, torch, eco, autoLight);
+            if (cameraEnabled != null) {
+                settings.setCameraEnabled(cameraEnabled);
+                if (modeChanged) Log.i(LOG_TAG, "Remote camera setting changed; enabled=" + cameraEnabled);
+                if (!cameraEnabled) frameStore.clear();
+            }
             settings.updateVideo(videoHeight, videoFps, videoBitrate, publicLowData);
             if (modeChanged) mainHandler.post(this::applyCameraMode);
-            else if (videoChanged && !settings.isEcoMode()) mainHandler.post(() -> bindCamera(true));
+            else if (videoChanged && !settings.isEcoMode() && settings.isCameraEnabled()) mainHandler.post(() -> bindCamera(true));
             else if (torch != null && !settings.isEcoMode()) applyTorch(torch);
             return statusJson();
         } catch (Exception error) {
@@ -583,6 +614,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
 
     @Override
     public String captureNow() {
+        if (!settings.isCameraEnabled()) return failure("摄像头已关闭，请先开启");
         if (settings.isEcoMode()) {
             requestEcoCapture();
             return "{\"ok\":true,\"message\":\"已安排一次省电拍照\"}";
@@ -594,6 +626,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
 
     @Override
     public String refocus() {
+        if (!settings.isCameraEnabled()) return failure("摄像头已关闭，请先开启");
         if (settings.isEcoMode()) return failure("省电模式下摄像头处于关闭状态");
         if (camera == null) return failure("摄像头尚未就绪");
         try {
@@ -668,6 +701,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     @Override
     public synchronized String setRecording(boolean enabled) {
         if (enabled) {
+            if (!settings.isCameraEnabled()) return failure("摄像头已关闭，请先开启");
             if (settings.isEcoMode()) return failure("省电模式下不能录像");
             if (!recordingAvailable || videoCapture == null) return failure("此设备不支持边直播边录像");
             if (recording || recordingStarting) return "{\"ok\":true,\"message\":\"录像已在进行\"}";
@@ -690,6 +724,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
 
     @Override
     public synchronized String startClip(Map<String, String> parameters) {
+        if (!settings.isCameraEnabled()) return failure("摄像头已关闭，请先开启");
         if (recording || recordingStarting) return failure("已有录像任务正在进行");
         int seconds = 5;
         try {
@@ -1014,6 +1049,10 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
     }
 
     private static void setError(String message) {
+        if (message != null && !message.equals(LAST_ERROR)) {
+            int separator = message.indexOf('：');
+            Log.w(LOG_TAG, "Camera event: " + (separator > 0 ? message.substring(0, separator) : "operation failed or degraded"));
+        }
         LAST_ERROR = message == null ? "" : message;
     }
 
@@ -1030,6 +1069,7 @@ public class CameraStreamService extends LifecycleService implements MjpegHttpSe
 
     @Override
     public void onDestroy() {
+        Log.i(LOG_TAG, "Camera service stopping");
         RUNNING = false;
         if (sensorManager != null) sensorManager.unregisterListener(this);
         if (activeRecording != null) {

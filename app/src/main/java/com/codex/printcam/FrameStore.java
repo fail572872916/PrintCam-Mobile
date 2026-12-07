@@ -1,5 +1,7 @@
 package com.codex.printcam;
 
+import java.util.concurrent.TimeUnit;
+
 public final class FrameStore {
     public static final class Frame {
         public final byte[] jpeg;
@@ -13,10 +15,22 @@ public final class FrameStore {
 
     private byte[] latest;
     private long version;
+    private long publishedAtNs;
 
     public synchronized void publish(byte[] jpeg) {
         latest = jpeg;
+        publishedAtNs = System.nanoTime();
         version++;
+        notifyAll();
+    }
+
+    public synchronized long latestAgeMs() {
+        return latest == null ? -1 : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - publishedAtNs);
+    }
+
+    public synchronized void clear() {
+        latest = null;
+        publishedAtNs = 0;
         notifyAll();
     }
 

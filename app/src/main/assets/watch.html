@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>打印监控 · PrintCam</title>
+  <style>
+    :root { color-scheme: dark; --page: #182024; --screen: #0c1114; --line: #36464e; --ink: #edf3f6; --muted: #b7c6cd; --accent: #99e6c9; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 1rem/1.55 "Segoe UI", system-ui, sans-serif; }
+    main { max-width: 1280px; margin: auto; padding: clamp(14px, 3vw, 36px); }
+    header, footer, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    header, footer { justify-content: space-between; }
+    h1 { font-size: clamp(1.3rem, 4vw, 2rem); margin: 0; }
+    .brand { margin: 0; color: var(--accent); font-size: .875rem; }
+    a { color: var(--accent); text-underline-offset: 4px; }
+    .player { margin-top: 16px; overflow: hidden; background: var(--screen); border: 1px solid var(--line); border-radius: 10px; }
+    .viewport { display: grid; place-items: center; aspect-ratio: 16 / 9; max-height: 72vh; min-height: 180px; }
+    .viewport > * { grid-area: 1 / 1; }
+    .viewport img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+    .viewport p { max-width: 34ch; padding: 16px; margin: 0; text-align: center; overflow-wrap: anywhere; }
+    footer { border-top: 1px solid var(--line); min-height: 62px; padding: 10px 14px; }
+    .state { margin: 0; color: var(--muted); }
+    .state[data-live="true"] { color: var(--accent); }
+    .state::before { content: ""; display: inline-block; width: .55em; height: .55em; border-radius: 50%; background: currentColor; margin-inline-end: .6em; vertical-align: .09em; }
+    button { min-height: 40px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; color: inherit; background: var(--page); font: inherit; cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .note { color: var(--muted); font-size: .875rem; }
+    .player:fullscreen, .player.expanded { display: flex; flex-direction: column; margin: 0; border: 0; border-radius: 0; }
+    .player.expanded { position: fixed; inset: 0; z-index: 1; }
+    .player:fullscreen .viewport, .player.expanded .viewport { flex: 1; max-height: none; min-height: 0; aspect-ratio: auto; grid-template-rows: minmax(0, 1fr); }
+    @media (max-width: 480px) { footer { padding: 10px; } .actions { gap: 6px; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><p class="brand">PrintCam Mobile</p><h1>打印监控</h1></div>
+    <a id="controls" href="/">摄像头控制</a>
+  </header>
+  <section id="player" class="player" aria-label="摄像头画面">
+    <div class="viewport">
+      <img id="frame" alt="打印机实时画面" hidden>
+      <p id="message">正在连接摄像头…</p>
+    </div>
+    <footer>
+      <p id="state" class="state" role="status">连接中</p>
+      <div class="actions">
+        <button id="play" type="button">暂停观看</button>
+        <button id="camera-power" type="button" disabled>摄像头状态未知</button>
+        <button id="fullscreen" type="button" aria-pressed="false">全屏</button>
+      </div>
+    </footer>
+  </section>
+  <p class="note">浏览器使用 MJPEG。暂停只停止本页接收画面，不会关闭摄像头服务。</p>
+  <p id="device-status" class="note" role="status">摄像头手机状态：等待连接</p>
+  <noscript><p>请启用 JavaScript 后重新打开此页。</p></noscript>
+</main>
+<script>
+  const token = new URLSearchParams(location.search).get('token');
+  const url = path => path + '?token=' + encodeURIComponent(token || '');
+  const frame = document.getElementById('frame');
+  const message = document.getElementById('message');
+  const state = document.getElementById('state');
+  const player = document.getElementById('player');
+  const play = document.getElementById('play');
+  const fullscreen = document.getElementById('fullscreen');
+  const deviceStatus = document.getElementById('device-status');
+  const cameraPower = document.getElementById('camera-power');
+  let cameraEnabled = null;
+  let powerRequest = false;
+  document.getElementById('controls').href = url('/');
+
+  let paused = false;
+  let retryTimer;
+  let firstFrameTimer;
+  let request;
+
+  function show(label, detail = '') {
+    const live = !detail;
+    if (state.textContent !== label) state.textContent = label;
+    state.dataset.live = String(live);
+    message.textContent = detail;
+    message.hidden = live;
+    frame.hidden = !live;
+  }
+
+  function disconnectStream() {
+    clearTimeout(firstFrameTimer);
+    frame.removeAttribute('src');
+  }
+
+  function interrupted() {
+    if (!frame.hasAttribute('src')) return;
+    disconnectStream();
+    show('重新连接中', '画面中断，正在重试…');
+  }
+
+  frame.addEventListener('error', interrupted);
+  frame.addEventListener('load', () => {
+    if (!frame.hasAttribute('src')) return;
+    clearTimeout(firstFrameTimer);
+    show('实时画面');
+  });
+
+  async function checkCamera() {
+    if (paused || document.hidden || request) return;
+    const controller = new AbortController();
+    request = controller;
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    let retry = true;
+    try {
+      const response = await fetch(url('/api/status'), { cache: 'no-store', signal: controller.signal });
+      if (request !== controller) return;
+      if (response.status === 401) {
+        deviceStatus.textContent = '摄像头手机状态：链接失效';
+        disconnectStream();
+        show('链接失效', '请从摄像头手机重新复制完整的网页观看链接。');
+        retry = false;
+        return;
+      }
+      if (!response.ok) throw new Error('camera unavailable');
+      const status = await response.json();
+      if (request !== controller) return;
+      if (!status.ok) throw new Error('camera unavailable');
+      const level = Number.isFinite(status.batteryPercent) ? status.batteryPercent + '%' : '未知';
+      const temp = Number.isFinite(status.batteryTemperatureC) ? status.batteryTemperatureC.toFixed(1) + '°C' : '未知';
+      const charging = status.batteryFull === true ? '已充满' : status.batteryCharging === true ? '充电中' : status.batteryCharging === false ? '未充电' : '未知';
+      deviceStatus.textContent = `摄像头手机：电量 ${level} · ${charging} · 电池温度 ${temp}`;
+      cameraEnabled = typeof status.cameraEnabled === 'boolean' ? status.cameraEnabled : null;
+      cameraPower.disabled = cameraEnabled === null || powerRequest;
+      cameraPower.textContent = cameraEnabled === null ? '摄像头控制不可用' : cameraEnabled ? '关闭摄像头' : '开启摄像头';
+      if (cameraEnabled === false) {
+        disconnectStream();
+        show('摄像头已关闭', '服务仍在线，可点击「开启摄像头」恢复采集。');
+      } else if (status.ecoMode) {
+        disconnectStream();
+        show('省电拍照模式', '摄像头未持续采集。在摄像头控制页选择「恢复实时摄像头」后，此页会自动恢复。');
+      } else if (status.jpegFrameAgeMs < 0 || status.jpegFrameAgeMs > 5000) {
+        disconnectStream();
+        show('等待画面', status.lastError || '摄像头暂时没有新画面，正在等待…');
+      } else if (!frame.hasAttribute('src')) {
+        show('连接中', '正在等待第一帧…');
+        frame.src = url('/stream') + '&t=' + Date.now();
+        firstFrameTimer = setTimeout(interrupted, 6000);
+      }
+    } catch {
+      if (request !== controller) return;
+      disconnectStream();
+      deviceStatus.textContent = '摄像头手机状态：离线';
+      cameraPower.disabled = true;
+      show('摄像头离线', '检查手机网络和摄像头服务。连接恢复后会自动继续观看。');
+    } finally {
+      clearTimeout(timeout);
+      if (request === controller) {
+        request = undefined;
+        if (retry) retryTimer = setTimeout(checkCamera, 2500);
+      }
+    }
+  }
+
+  function stopWatching() {
+    clearTimeout(retryTimer);
+    request?.abort();
+    request = undefined;
+    disconnectStream();
+    deviceStatus.textContent = '摄像头手机状态：已暂停更新';
+    cameraPower.disabled = true;
+  }
+
+  function resumeWatching() {
+    if (paused || document.hidden) return;
+    clearTimeout(retryTimer);
+    checkCamera();
+  }
+
+  play.addEventListener('click', () => {
+    paused = !paused;
+    play.textContent = paused ? '继续观看' : '暂停观看';
+    if (paused) {
+      stopWatching();
+      show('已暂停', '点击「继续观看」重新接收画面。');
+    } else {
+      show('连接中', '正在连接摄像头…');
+      resumeWatching();
+    }
+  });
+
+  cameraPower.addEventListener('click', async () => {
+    if (cameraEnabled === null || powerRequest) return;
+    const next = !cameraEnabled;
+    powerRequest = true;
+    cameraPower.disabled = true;
+    try {
+      const response = await fetch(url('/api/settings') + '&cameraEnabled=' + next, { method: 'POST', cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error || '操作失败');
+      cameraEnabled = result.cameraEnabled;
+      if (!cameraEnabled) disconnectStream();
+    } catch (error) {
+      show('操作失败', error.message || '无法控制摄像头');
+    } finally {
+      powerRequest = false;
+      clearTimeout(retryTimer);
+      if (!request && !paused && !document.hidden) checkCamera();
+    }
+  });
+
+  function fullscreenState() {
+    const active = document.fullscreenElement === player || player.classList.contains('expanded');
+    fullscreen.textContent = active ? '退出全屏' : '全屏';
+    fullscreen.setAttribute('aria-pressed', String(active));
+  }
+
+  fullscreen.addEventListener('click', async () => {
+    if (player.classList.contains('expanded')) player.classList.remove('expanded');
+    else if (document.fullscreenElement === player) await document.exitFullscreen();
+    else if (!document.fullscreenEnabled) player.classList.add('expanded');
+    else {
+      try { await player.requestFullscreen(); }
+      catch { player.classList.add('expanded'); }
+    }
+    fullscreenState();
+  });
+  document.addEventListener('fullscreenchange', fullscreenState);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && player.classList.contains('expanded')) {
+      player.classList.remove('expanded');
+      fullscreenState();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopWatching();
+      if (!paused) show('页面已挂起', '切回此页面后会继续观看。');
+    } else resumeWatching();
+  });
+  window.addEventListener('pagehide', stopWatching);
+  window.addEventListener('pageshow', resumeWatching);
+</script>
+</body>
+</html>

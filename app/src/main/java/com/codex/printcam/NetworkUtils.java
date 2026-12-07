@@ -1,5 +1,11 @@
 package com.codex.printcam;
 
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -21,6 +27,31 @@ public final class NetworkUtils {
     }
 
     private NetworkUtils() {}
+
+    static boolean isDirectWifiLan(Context context, String peer, String requestedHost) {
+        try {
+            ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (manager == null) return false;
+            for (Network network : manager.getAllNetworks()) {
+                NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                LinkProperties links = manager.getLinkProperties(network);
+                if (links == null) continue;
+                for (LinkAddress link : links.getLinkAddresses()) {
+                    if (!(link.getAddress() instanceof Inet4Address)) continue;
+                    String local = link.getAddress().getHostAddress();
+                    if (requestedHost != null && !requestedHost.equals(local) && !requestedHost.equals(local + ":" + CameraStreamService.PORT)) continue;
+                    if (LanAccess.samePrivateSubnet(peer, local, link.getPrefixLength())) return true;
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    static boolean isWifiLanAddress(Context context, String local) {
+        return isDirectWifiLan(context, local, local);
+    }
 
     public static List<Address> ipv4Addresses() {
         List<Address> result = new ArrayList<>();

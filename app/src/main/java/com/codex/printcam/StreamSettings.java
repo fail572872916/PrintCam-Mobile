@@ -12,6 +12,7 @@ public final class StreamSettings {
     private volatile int timelapseSeconds;
     private volatile boolean torchEnabled;
     private volatile boolean ecoMode;
+    private volatile boolean cameraEnabled;
     private volatile boolean autoLight;
     private volatile int videoHeight;
     private volatile int videoFps;
@@ -25,6 +26,7 @@ public final class StreamSettings {
         timelapseSeconds = clamp(preferences.getInt("timelapse", 0), 0, 86400);
         torchEnabled = preferences.getBoolean("torch", false);
         ecoMode = preferences.getBoolean("eco", false);
+        cameraEnabled = preferences.getBoolean("camera_enabled", true);
         autoLight = preferences.getBoolean("auto_light", true);
         publicLowDataMode = preferences.getBoolean("public_low_data", false);
         if (publicLowDataMode) {
@@ -44,6 +46,11 @@ public final class StreamSettings {
     public int getTimelapseSeconds() { return timelapseSeconds; }
     public boolean isTorchEnabled() { return torchEnabled; }
     public boolean isEcoMode() { return ecoMode; }
+    public boolean isCameraEnabled() { return cameraEnabled; }
+    public synchronized void setCameraEnabled(boolean enabled) {
+        cameraEnabled = enabled;
+        preferences.edit().putBoolean("camera_enabled", enabled).apply();
+    }
     public boolean isAutoLight() { return autoLight; }
     public int getVideoHeight() { return videoHeight; }
     public int getVideoWidth() {

@@ -225,6 +225,7 @@ private fun CompactHeader(controller: ViewerController, onConnection: () -> Unit
 private fun StatusPill(controller: ViewerController) {
     val (text, color) = when {
         !controller.online -> "离线" to Color(0xFFFF5A5F)
+        controller.status?.cameraEnabled == false -> "已关闭" to MiuiMuted
         controller.status?.ecoMode == true -> "省电" to MiuiGreen
         else -> "在线" to MiuiBlue
     }
@@ -240,8 +241,30 @@ private fun MonitorScreen(controller: ViewerController, onOpenLive: () -> Unit) 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { LiveCard(controller, onOpenLive) }
         item {
+            MiuiCard("远程摄像头", Icons.Rounded.PhotoCamera) {
+                SettingSwitch("摄像头开关", if (controller.online && controller.status?.cameraControlAvailable == false) "摄像头手机需要更新版本" else "关闭后停止采集、拍照及定时拍照；服务仍在线，可远程开启", controller.status?.cameraEnabled == true,
+                    enabled = controller.online && !controller.busy && controller.status?.cameraControlAvailable == true) { controller.setCameraEnabled(it) }
+            }
+        }
+        item {
+            MiuiCard("摄像头手机状态", Icons.Rounded.Devices) {
+                val device = controller.status.takeIf { controller.online }
+                val power = when {
+                    device?.batteryFull == true -> "已充满"
+                    device?.batteryCharging == true -> "充电中"
+                    device?.batteryCharging == false -> "未充电"
+                    else -> "未知"
+                }
+                val level = device?.batteryPercent?.let { "$it%" } ?: "未知"
+                val temperature = device?.batteryTemperatureC?.let { String.format(java.util.Locale.getDefault(), "%.1f°C", it) } ?: "未知"
+                Text("电量：$level  ·  $power", fontSize = 15.sp)
+                Text("电池温度：$temperature", color = MiuiMuted, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                if (!controller.online) Text("摄像头离线，状态不可用", color = MiuiMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+        item {
             MiuiCard("实时视频", Icons.Rounded.Stream) {
-                SettingSwitch("传输实时画面", if (controller.liveEnabled) "开启中，摄像头持续回传视频" else "已关闭，省流量省电，拍照与时间线不受影响", controller.liveEnabled) {
+                SettingSwitch("传输实时画面", if (controller.liveEnabled) "本机接收实时视频；摄像头关闭时无画面" else "仅停止本机接收，不关闭远程摄像头", controller.liveEnabled) {
                     controller.applyLiveEnabled(it)
                 }
             }
@@ -414,11 +437,13 @@ private fun LiveCard(controller: ViewerController, onOpenLive: () -> Unit) {
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             } ?: Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(when {
+                        controller.status?.cameraEnabled == false -> Icons.Rounded.VideocamOff
                         controller.status?.ecoMode == true -> Icons.Rounded.Eco
                         !controller.liveEnabled -> Icons.Rounded.VideocamOff
                         else -> Icons.Rounded.PhotoCamera
                     }, null, tint = Color.White.copy(.72f), modifier = Modifier.size(40.dp))
                     Spacer(Modifier.height(7.dp)); Text(when {
+                        controller.status?.cameraEnabled == false -> "摄像头已关闭"
                         controller.status?.ecoMode == true -> "等待定时照片"
                         !controller.liveEnabled -> "实时视频已关闭"
                         else -> "等待实时画面"
@@ -738,10 +763,10 @@ private fun MiuiCard(title: String, icon: androidx.compose.ui.graphics.vector.Im
 }
 
 @Composable
-private fun SettingSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingSwitch(title: String, subtitle: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, color = MiuiMuted, fontSize = 12.sp) }
-        Switch(checked, onChange)
+        Switch(checked, onChange, enabled = enabled)
     }
 }
 

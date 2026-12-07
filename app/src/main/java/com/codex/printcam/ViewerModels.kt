@@ -17,7 +17,7 @@ data class CameraEndpoint(val name: String, val connectionUrl: String) {
     }
 
     fun isValid(): Boolean = (source.scheme == "http" || source.scheme == "https")
-        && !source.host.isNullOrBlank() && !source.getQueryParameter("token").isNullOrBlank()
+        && !source.host.isNullOrBlank()
 }
 
 data class CameraStatus(
@@ -28,6 +28,8 @@ data class CameraStatus(
     val recording: Boolean = false,
     val recordingAvailable: Boolean = false,
     val ecoMode: Boolean = false,
+    val cameraEnabled: Boolean = true,
+    val cameraControlAvailable: Boolean = false,
     val autoLight: Boolean = true,
     val ecoCaptureInProgress: Boolean = false,
     val h264Available: Boolean = false,
@@ -38,6 +40,10 @@ data class CameraStatus(
     val publicLowDataMode: Boolean = false,
     val h264Viewers: Int = 0,
     val h264DroppedPackets: Long = 0,
+    val batteryPercent: Int? = null,
+    val batteryTemperatureC: Double? = null,
+    val batteryCharging: Boolean? = null,
+    val batteryFull: Boolean? = null,
     val lastError: String = ""
 )
 

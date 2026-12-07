@@ -20,7 +20,7 @@
   </style>
 </head>
 <body>
-<header><h1>PrintCam</h1><span id="connection" class="badge">连接中</span></header>
+<header><h1>PrintCam</h1><a id="watchLink" href="/watch">仅看画面</a><span id="connection" class="badge">连接中</span></header>
 <main>
   <img id="live" class="live" alt="实时画面">
   <div class="grid">
@@ -67,6 +67,7 @@
 <script>
   const token=new URLSearchParams(location.search).get('token')||'';
   const q=(path)=>path+(path.includes('?')?'&':'?')+'token='+encodeURIComponent(token);
+  document.getElementById('watchLink').href=q('/watch');
   document.getElementById('live').src=q('/stream');
   fps.oninput=()=>fpsValue.textContent=fps.value; quality.oninput=()=>qualityValue.textContent=quality.value;
   async function call(path){const r=await fetch(q(path),{method:'POST',cache:'no-store'});const j=await r.json();if(!r.ok||j.ok===false)throw new Error(j.error||'请求失败');return j}

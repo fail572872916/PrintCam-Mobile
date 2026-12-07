@@ -66,7 +66,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="26dp"
-            android:text="完整连接链接（令牌已包含在内）"
+            android:text="连接链接（局域网免令牌，VPN 链接包含令牌）"
             android:textStyle="bold" />
 
         <TextView
@@ -87,6 +87,13 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:text="复制推荐连接链接" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/copyWatchLinkButton"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="复制网页观看链接" />
 
         <TextView
             android:id="@+id/qrLabel"

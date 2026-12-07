@@ -2,6 +2,7 @@ package com.codex.printcam;
 
 import android.Manifest;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -10,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.provider.Settings;
 import android.widget.Button;
 import android.widget.ImageView;
@@ -83,7 +85,11 @@ public class CameraActivity extends AppCompatActivity {
             stopService(new Intent(this, CameraStreamService.class));
             Toast.makeText(this, "正在停止服务", Toast.LENGTH_SHORT).show();
         });
-        findViewById(R.id.copyLinkButton).setOnClickListener(v -> copyPreferredLink());
+        findViewById(R.id.copyLinkButton).setOnClickListener(v -> copyPreferredLink("/", "PrintCam连接链接"));
+        findViewById(R.id.copyWatchLinkButton).setOnClickListener(v -> {
+            if (CameraStreamService.RUNNING) copyPreferredLink("/watch", "PrintCam网页观看链接");
+            else Toast.makeText(this, "请先启动摄像头服务", Toast.LENGTH_SHORT).show();
+        });
         findViewById(R.id.switchQrButton).setOnClickListener(v -> {
             if (!qrAddresses.isEmpty()) {
                 qrIndex = (qrIndex + 1) % qrAddresses.size();
@@ -123,15 +129,15 @@ public class CameraActivity extends AppCompatActivity {
                     + (LongRunSettings.isEnabled(this) ? " · 长期运行" : "")
                     + (CameraStreamService.LAST_ERROR.isEmpty() ? "" : "\n提示：" + CameraStreamService.LAST_ERROR)
                 : "服务未启动");
+        List<NetworkUtils.Address> latest = NetworkUtils.ipv4Addresses();
+        latest.sort((a, b) -> Boolean.compare(NetworkUtils.isWifiLanAddress(this, b.host),
+                NetworkUtils.isWifiLanAddress(this, a.host)));
         StringBuilder builder = new StringBuilder();
-        for (NetworkUtils.Address address : NetworkUtils.ipv4Addresses()) {
-            builder.append(address.label).append("：http://")
-                    .append(address.host).append(':').append(CameraStreamService.PORT)
-                    .append("/?token=").append(CameraStreamService.getToken(this)).append('\n');
+        for (NetworkUtils.Address address : latest) {
+            builder.append(address.label).append("：").append(completeUrl(address.host)).append('\n');
         }
         if (builder.length() == 0) builder.append("尚未发现可用网络地址");
         addresses.setText(builder.toString().trim());
-        List<NetworkUtils.Address> latest = NetworkUtils.ipv4Addresses();
         if (!sameAddresses(qrAddresses, latest)) {
             qrAddresses = latest;
             qrIndex = Math.min(qrIndex, Math.max(0, qrAddresses.size() - 1));
@@ -141,20 +147,28 @@ public class CameraActivity extends AppCompatActivity {
     }
 
     private String completeUrl(String host) {
-        return "http://" + host + ':' + CameraStreamService.PORT + "/?token="
-                + CameraStreamService.getToken(this);
+        return completeUrl(host, "/");
     }
 
-    private void copyPreferredLink() {
+    private String completeUrl(String host, String path) {
+        String base = "http://" + host + ':' + CameraStreamService.PORT + path;
+        return NetworkUtils.isWifiLanAddress(this, host) ? base : base + "?token=" + CameraStreamService.getToken(this);
+    }
+
+    private void copyPreferredLink(String path, String label) {
         if (qrAddresses.isEmpty()) {
             Toast.makeText(this, "尚未发现网络地址", Toast.LENGTH_SHORT).show();
             return;
         }
         NetworkUtils.Address selected = qrAddresses.get(Math.min(qrIndex, qrAddresses.size() - 1));
-        String link = completeUrl(selected.host);
+        String link = completeUrl(selected.host, path);
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        clipboard.setPrimaryClip(ClipData.newPlainText("PrintCam连接链接", link));
-        Toast.makeText(this, "已复制“" + selected.label + "”连接链接", Toast.LENGTH_SHORT).show();
+        ClipData clip = ClipData.newPlainText(label, link);
+        PersistableBundle extras = new PersistableBundle();
+        extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+        clip.getDescription().setExtras(extras);
+        clipboard.setPrimaryClip(clip);
+        Toast.makeText(this, "已复制「" + selected.label + "」" + label, Toast.LENGTH_SHORT).show();
     }
 
     private void renderQr() {
