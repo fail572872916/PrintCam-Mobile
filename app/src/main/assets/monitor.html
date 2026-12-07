@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>PrintCam Monitor</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0d1412;--card:#16221f;--ink:#eef8f5;--muted:#9ab0aa;--green:#38c69d;--orange:#f3a712}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+    header{padding:14px 16px;background:#102c25;position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center}
+    h1{font-size:19px;margin:0}.badge{font-size:12px;color:var(--green)}main{max-width:1050px;margin:auto;padding:14px}
+    .live{width:100%;min-height:220px;max-height:70vh;object-fit:contain;background:#000;border-radius:12px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:12px}
+    .card{background:var(--card);padding:14px;border-radius:12px}.card h2{font-size:16px;margin:0 0 12px}
+    label{display:block;color:var(--muted);font-size:13px;margin:10px 0 4px}input,select,button{width:100%;padding:11px;border-radius:8px;border:1px solid #35534b;background:#0f1917;color:var(--ink)}
+    button{border:0;background:#236f5b;font-weight:650;cursor:pointer;margin-top:8px}.warn{background:#8b5c08}.danger{background:#8b3131}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}.status{white-space:pre-wrap;color:var(--muted);font-size:13px}
+    .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}.shot{background:#0a0f0e;border-radius:8px;overflow:hidden}.shot img{width:100%;aspect-ratio:4/3;object-fit:cover}.shot small{display:block;padding:5px;color:var(--muted)}
+    a{color:#75dcbf}.empty{color:var(--muted)}
+  </style>
+</head>
+<body>
+<header><h1>PrintCam</h1><span id="connection" class="badge">连接中</span></header>
+<main>
+  <img id="live" class="live" alt="实时画面">
+  <div class="grid">
+    <section class="card">
+      <h2>实时画面</h2>
+      <label>目标帧率：<span id="fpsValue">10</span> fps</label>
+      <input id="fps" type="range" min="1" max="20" value="10">
+      <label>JPEG质量：<span id="qualityValue">72</span></label>
+      <input id="quality" type="range" min="30" max="95" value="72">
+      <button onclick="saveVideoSettings()">应用画质设置</button>
+      <div class="row"><button onclick="command('/api/focus')">中心重新对焦</button><button onclick="command('/api/capture')">立即拍照</button></div>
+      <div class="row"><button class="warn" onclick="setTorch(true)">开启闪光灯</button><button onclick="setTorch(false)">关闭闪光灯</button></div>
+    </section>
+    <section class="card">
+      <h2>延时与录像</h2>
+      <label>定时拍照间隔</label>
+      <select id="timelapse">
+        <option value="0">关闭</option><option value="10">10秒</option><option value="30">30秒</option>
+        <option value="60">1分钟</option><option value="300">5分钟</option><option value="600">10分钟</option>
+        <option value="1800">30分钟</option><option value="3600">1小时</option>
+      </select>
+      <button onclick="saveTimelapse()">保存延时设置</button>
+      <div class="row"><button onclick="setEco(true)">开启省电定时拍照</button><button class="warn" onclick="setEco(false)">恢复实时摄像头</button></div>
+      <div class="row"><button onclick="setAutoLight(true)">开启自动补光</button><button class="warn" onclick="setAutoLight(false)">关闭自动补光</button></div>
+      <div class="row"><button class="warn" onclick="command('/api/record/start')">开始录像</button><button class="danger" onclick="command('/api/record/stop')">停止录像</button></div>
+      <button onclick="recordClip(5)">录制5秒并自动下载</button>
+      <p id="clipStatus" class="status"></p>
+      <p id="status" class="status"></p>
+    </section>
+  </div>
+  <section class="card" style="margin-top:12px">
+    <div class="row"><h2>进度时间线</h2><button onclick="loadTimeline()">刷新照片</button></div>
+    <div id="gallery" class="gallery"><span class="empty">暂无照片</span></div>
+  </section>
+  <section class="card" style="margin-top:12px">
+    <div class="row"><h2>5秒短片归档</h2><button onclick="loadClips()">刷新短片</button></div>
+    <div id="clips" class="status">暂无短片</div>
+  </section>
+  <section class="card" style="margin-top:12px">
+    <div class="row"><h2>手动录像</h2><button onclick="loadRecordings()">刷新列表</button></div>
+    <div id="recordings" class="status">暂无录像</div>
+  </section>
+</main>
+<script>
+  const token=new URLSearchParams(location.search).get('token')||'';
+  const q=(path)=>path+(path.includes('?')?'&':'?')+'token='+encodeURIComponent(token);
+  document.getElementById('live').src=q('/stream');
+  fps.oninput=()=>fpsValue.textContent=fps.value; quality.oninput=()=>qualityValue.textContent=quality.value;
+  async function call(path){const r=await fetch(q(path),{method:'POST',cache:'no-store'});const j=await r.json();if(!r.ok||j.ok===false)throw new Error(j.error||'请求失败');return j}
+  async function command(path){try{await call(path);await refresh()}catch(e){alert(e.message)}}
+  async function saveVideoSettings(){await command('/api/settings?fps='+fps.value+'&quality='+quality.value)}
+  async function saveTimelapse(){await command('/api/settings?timelapse='+timelapse.value)}
+  async function setTorch(on){await command('/api/settings?torch='+on)}
+  async function setEco(on){await command('/api/settings?eco='+on)}
+  async function setAutoLight(on){await command('/api/settings?autoLight='+on)}
+  async function recordClip(seconds){try{clipStatus.textContent='正在下达录制任务…';const job=await call('/api/clip/start?seconds='+seconds);await pollClip(job.id)}catch(e){clipStatus.textContent=e.message}}
+  async function pollClip(id){for(let n=0;n<45;n++){await new Promise(r=>setTimeout(r,1000));const job=await call('/api/clip/status?id='+encodeURIComponent(id));clipStatus.textContent=`短片：${job.status} ${job.elapsed||0}s / ${job.seconds}s`;if(job.status==='ready'){const url=q('/media/clips/'+job.name);clipStatus.textContent='录制完成，正在下载 '+job.name;if(window.PrintCamAndroid&&window.PrintCamAndroid.download){window.PrintCamAndroid.download(new URL(url,location.href).href,job.name)}else{const a=document.createElement('a');a.href=url;a.download=job.name;document.body.appendChild(a);a.click();a.remove()}return}if(job.status==='error')throw new Error(job.error||'录制失败')}throw new Error('等待录制完成超时')}
+  async function refresh(){try{const s=await call('/api/status');connection.textContent=s.ecoMode?'省电拍照':'在线';fps.value=s.fps;fpsValue.textContent=s.fps;quality.value=s.quality;qualityValue.textContent=s.quality;timelapse.value=String(s.timelapse);status.textContent=`模式：${s.ecoMode?'定时开机拍照，平时关闭摄像头':'实时视频'}\n自动补光：${s.autoLight?'开启':'关闭'}\n录像：${s.recording?'进行中':(s.recordingAvailable?'已停止':'当前不可用')}\n闪光灯：${s.torch?'开启':'关闭'}\n最近错误：${s.lastError||'无'}`}catch(e){connection.textContent='离线';status.textContent=e.message}}
+  async function loadTimeline(){try{const data=await call('/api/timeline');gallery.innerHTML=data.items.length?'':'<span class="empty">暂无照片</span>';data.items.forEach(x=>{const d=document.createElement('div');d.className='shot';d.innerHTML=`<a href="${q('/media/timelapse/'+x.name)}" target="_blank"><img loading="lazy" src="${q('/media/timelapse/'+x.name)}"></a><small>${x.time}</small>`;gallery.appendChild(d)})}catch(e){gallery.textContent=e.message}}
+  async function loadRecordings(){try{const data=await call('/api/recordings');recordings.innerHTML=data.items.length?data.items.map(x=>`<div><a href="${q('/media/recordings/'+x.name)}">${x.time} · ${(x.bytes/1048576).toFixed(1)} MB</a></div>`).join(''):'暂无录像'}catch(e){recordings.textContent=e.message}}
+  async function loadClips(){try{const data=await call('/api/clips');clips.innerHTML=data.items.length?data.items.map(x=>`<div><a href="${q('/media/clips/'+x.name)}">${x.time} · ${(x.bytes/1048576).toFixed(1)} MB</a></div>`).join(''):'暂无短片'}catch(e){clips.textContent=e.message}}
+  refresh();loadTimeline();loadClips();loadRecordings();setInterval(refresh,4000);
+</script>
+</body>
+</html>
